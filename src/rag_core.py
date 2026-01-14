@@ -11,7 +11,9 @@ une fonction answer_query(question) utilisable par une app Hugging Face.
 ROUTAGE AUTO :
 - FULLTEXT : demande "texte exact / intégral / article X" => impression exacte depuis JSONL (SANS LLM)
 - LIST     : demande "quels articles parlent ..." => liste articles + extrait (SANS LLM)
-- QA       : RAG => LLM (llama/Mistral) + prompt strict + VALIDATION (anti-hallucinations)
+- EXPLAIN  : demande "explique/résume..." + ID article => LLM sur 1 article (RAG strict)
+            demande "explique/résume..." sans ID => REFUS (orienter vers LIST/FULLTEXT)
+- QA       : RAG => LLM + prompt strict + VALIDATION (anti-hallucinations)
 
 Prérequis :
 - data/chunks_articles.jsonl (article-level)
@@ -36,7 +38,7 @@ DB_DIR = Path("db/faiss_code_edu_by_article")
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 TOP_K_FETCH = 30            # nb de docs candidats récupérés
-TOP_K_FINAL = 3            # nb max envoyés au LLM
+TOP_K_FINAL = 3             # nb max envoyés au LLM (QA)
 SCORE_THRESHOLD = 1.10      # à ajuster (voir affichage des scores)
 MAX_CHARS_PER_DOC = 800
 SNIPPET_CHARS = 260
@@ -56,6 +58,17 @@ LIST_TRIGGERS = [
     "cite les articles", "références", "references",
 ]
 
+# Déclencheurs EXPLAIN (reformulation)
+EXPLAIN_TRIGGERS = [
+    "explique", "expliquer", "explication",
+    "résume", "resume", "résumé", "resume-moi", "résume-moi",
+    "reformule", "reformuler",
+    "simplifie", "simplifier",
+    "en termes simples", "très simple", "tres simple",
+    "vulgarise", "vulgariser",
+    "clarifie", "clarifier",
+]
+
 # Regex article id
 ARTICLE_ID_RE = re.compile(
     r"\b(?:article\s+)?([LDR]\s?\d{1,4}(?:[.-]\d+){0,4})\b",
@@ -69,7 +82,7 @@ ARTICLES_CITES_RE = re.compile(r"Articles cités\s*:\s*(.*)$", flags=re.IGNORECA
 
 # -------------------- LLM INIT (FIDÈLE) --------------------
 llm = Llama(
-    model_path="models/model.gguf",  
+    model_path="models/model.gguf",
     n_ctx=2048,
     n_threads=10,
     n_batch=128,
@@ -114,6 +127,11 @@ def is_fulltext_request(q: str) -> bool:
 def is_list_request(q: str) -> bool:
     ql = q.lower()
     return any(t in ql for t in LIST_TRIGGERS)
+
+
+def is_explain_request(q: str) -> bool:
+    ql = q.lower()
+    return any(t in ql for t in EXPLAIN_TRIGGERS)
 
 
 def dedupe_keep_order(items: Iterable[str]) -> List[str]:
@@ -284,6 +302,10 @@ FORMAT DE SORTIE OBLIGATOIRE :
 
 # -------------------- CORE API (HF) --------------------
 _REFUSAL = "Je ne peux pas répondre avec certitude à partir des articles fournis."
+_EXPLAIN_REFUSAL = (
+    "Pour expliquer ou résumer, indique un identifiant d’article (ex : D422-5). "
+    "Sinon, commence par : \"Quels articles parlent de … ?\""
+)
 
 # cache pour éviter de recharger FAISS à chaque call
 _VS: Optional[FAISS] = None
@@ -301,7 +323,7 @@ def answer_query(q: str) -> Dict[str, Any]:
     API équivalente à la boucle interactive de rag_chat_llama.py.
 
     Retourne un dict structuré :
-    - mode: "FULLTEXT" | "LIST" | "QA"
+    - mode: "FULLTEXT" | "LIST" | "EXPLAIN" | "QA"
     - answer: str (réponse finale ou refus)
     - articles: liste des articles récupérés (pour debug/affichage)
     - scores: dict {article: score} (pour debug/affichage)
@@ -312,10 +334,15 @@ def answer_query(q: str) -> Dict[str, Any]:
     if not q:
         return {"mode": "QA", "answer": _REFUSAL, "articles": [], "scores": {}}
 
+    # --- EXPLAIN sans ID => REFUS (robuste) ---
+    # On refuse explicitement pour forcer l'utilisateur à donner un article.
+    aid = extract_article_id(q)
+    if is_explain_request(q) and not aid:
+        return {"mode": "EXPLAIN", "answer": _EXPLAIN_REFUSAL, "articles": [], "scores": {}}
+
     vs = get_vectorstore()
 
     # --- FULLTEXT ---
-    aid = extract_article_id(q)
     if aid and is_fulltext_request(q):
         txt = load_article_text(aid)
         if not txt:
@@ -333,6 +360,36 @@ def answer_query(q: str) -> Dict[str, Any]:
             "scores": {},
             "fulltext": txt,
         }
+
+    # --- EXPLAIN (article unique forcé) ---
+    # Si l'utilisateur demande une explication ET fournit un ID,
+    # on force le contexte à cet article (plus fiable + souvent plus rapide).
+    if aid and is_explain_request(q):
+        txt = load_article_text(aid)
+        if not txt:
+            return {
+                "mode": "EXPLAIN",
+                "answer": f"Je ne trouve pas l'article {aid} dans {CHUNKS_PATH}.",
+                "articles": [],
+                "scores": {},
+            }
+
+        context = f"[{aid}]\n{txt}"
+        articles = [aid]
+        by_id = {aid: txt}
+
+        # --- EPLE safety gate (inchangé) ---
+        if not eple_context_ok(q, by_id):
+            return {"mode": "EXPLAIN", "answer": _REFUSAL, "articles": articles, "scores": {}}
+
+        prompt = build_prompt(q, context, articles)
+        answer = llm_generate(prompt)
+
+        # --- VALIDATION (inchangée) ---
+        if not validate_answer(answer, articles):
+            return {"mode": "EXPLAIN", "answer": _REFUSAL, "articles": articles, "scores": {}}
+
+        return {"mode": "EXPLAIN", "answer": answer, "articles": articles, "scores": {}}
 
     # --- RETRIEVE (scored) ---
     scored = retrieve_scored(vs, q)
