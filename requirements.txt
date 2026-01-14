@@ -1,0 +1,13 @@
+gradio==4.44.1
+faiss-cpu==1.8.0.post1
+numpy==1.26.4
+sentence-transformers==3.0.1
+llama-cpp-python==0.3.7
+langchain-community
+torch
+langchain-huggingface
+huggingface_hub
+
+
+
+

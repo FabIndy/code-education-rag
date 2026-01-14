@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+
+# Local venv (si jamais)
+.venv/
+venv/
+llm_code_education_env/
+
+# Modèles (jamais dans git)
+models/
+*.gguf
+*.bin
+models/*.gguf
+
+
+# Secrets
+.env
+
+# OS
+.DS_Store
