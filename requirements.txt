@@ -7,6 +7,8 @@ langchain-community
 torch
 langchain-huggingface
 huggingface_hub
+tf-keras
+
 
 
 
