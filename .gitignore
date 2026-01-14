@@ -23,3 +23,6 @@ models/*.gguf
 #faiss et pkl
 db/faiss_code_edu_by_article/index.faiss
 db/faiss_code_edu_by_article/index.pkl
+
+
+
