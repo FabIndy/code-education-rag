@@ -9,7 +9,7 @@ import sys
 import traceback
 import gradio as gr
 from huggingface_hub import hf_hub_download
-import os, shutil
+import shutil
 from pathlib import Path
 
 def ensure_faiss_index_present():
@@ -44,21 +44,30 @@ ensure_faiss_index_present()
 
 def ensure_model_present():
     os.makedirs("models", exist_ok=True)
-    local_path = os.path.join("models", "mistral.gguf")
+
+    # Nouveau nom stable, cohérent avec rag_core.py
+    local_path = os.path.join("models", "model.gguf")
     if os.path.exists(local_path):
         return
 
+    # Repo HF contenant le GGUF
     repo_id = os.environ.get("MODEL_REPO_ID")
-    filename = os.environ.get("MODEL_FILENAME", "mistral.gguf")
+    # IMPORTANT: mets ici le VRAI filename du GGUF dans le repo HF 
+    filename = os.environ.get("MODEL_FILENAME")
 
     if not repo_id:
         raise RuntimeError(
-            "Modèle GGUF absent (models/mistral.gguf) et variable MODEL_REPO_ID non définie."
+            "Modèle GGUF absent (models/model.gguf) et variable MODEL_REPO_ID non définie."
+        )
+    if not filename:
+        raise RuntimeError(
+            "Variable MODEL_FILENAME non définie (ex: Qwen2.5-1.5B-Instruct-Q4_K_M.gguf)."
         )
 
-    downloaded = hf_hub_download(repo_id=repo_id, filename=filename)
-    import shutil
+    downloaded = hf_hub_download(repo_id=repo_id, filename=filename, repo_type="model")
+
     shutil.copyfile(downloaded, local_path)
+
 
 ensure_model_present()
 
@@ -201,9 +210,9 @@ Conseil : pour une citation exacte, demande “Donne l’intégralité de l’ar
     gr.Markdown(
     """
 > **Information importante**  
-> Lors du premier lancement, l’application peut nécessiter **1 à 2 minutes** d’initialisation.  
+> Lors du premier lancement, l’application peut nécessiter 1 à 2 minutes d’initialisation.  
 > Ensuite, l’utilisation est immédiate.  
-> En cas d’utilisation simultanée, les demandes sont traitées **successivement** afin de garantir la fiabilité des réponses.
+> En cas d’utilisation simultanée, les demandes sont traitées successivement afin de garantir la fiabilité des réponses.
     """.strip()
 )
 

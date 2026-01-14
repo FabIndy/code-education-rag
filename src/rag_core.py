@@ -16,7 +16,7 @@ ROUTAGE AUTO :
 Prérequis :
 - data/chunks_articles.jsonl (article-level)
 - db/faiss_code_edu_by_article (FAISS)
-- models/mistral.gguf (GGUF)
+- models/model.gguf (GGUF)
 """
 
 import json
@@ -34,7 +34,6 @@ CHUNKS_PATH = Path("data/chunks_articles.jsonl")
 DB_DIR = Path("db/faiss_code_edu_by_article")
 
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-MODEL_NAME = "mistral:latest"
 
 TOP_K_FETCH = 30            # nb de docs candidats récupérés
 TOP_K_FINAL = 4            # nb max envoyés au LLM
@@ -70,7 +69,7 @@ ARTICLES_CITES_RE = re.compile(r"Articles cités\s*:\s*(.*)$", flags=re.IGNORECA
 
 # -------------------- LLM INIT (FIDÈLE) --------------------
 llm = Llama(
-    model_path="models/mistral.gguf",  # Mistral GGUF
+    model_path="models/model.gguf",  
     n_ctx=2048,
     n_threads=10,
     n_batch=128,
