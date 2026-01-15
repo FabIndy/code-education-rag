@@ -222,21 +222,20 @@ with gr.Blocks(title="Code de l’éducation — Assistant (RAG)", css=CSS, them
         """
 # Code de l’éducation — Assistant (RAG)
 
-Outil de consultation des **articles** du Code de l’éducation, destiné aux **chefs d’établissement**.
+Outil de consultation des articles du Code de l’éducation, destiné aux chefs d’établissement.
 
-**Méthode recommandée (rapide et fiable)**  
-1) **Trouver les articles** (LIST)  
-2) **Lire le texte exact** (FULLTEXT)  
-3) **Obtenir une synthèse** d’un article (extraction, sans reformulation)
+Méthode recommandée (rapide et fiable)  
+1) Trouver les articles (LIST)  
+2) Lire le texte exact (FULLTEXT)  
+3) Obtenir une synthèse d’un article (extraction, sans reformulation)
 
-> Le mode **Question (QA)** est plus lent et propose une **interprétation** : à vérifier sur le texte exact.
+> Le mode Question (QA) est lent et propose une interprétation : à vérifier sur le texte exact.
         """.strip()
     )
 
     gr.Markdown(
-        """
-> **Note de service**  
-> Au premier lancement, l’application peut nécessiter **1 à 2 minutes** d’initialisation (téléchargement index et modèle).  
+        """  
+> Au premier lancement, l’application peut nécessiter 1 à 2 minutes d’initialisation (téléchargement index et modèle).  
 > Ensuite, l’utilisation est immédiate.
         """.strip()
     )
@@ -272,7 +271,7 @@ Outil de consultation des **articles** du Code de l’éducation, destiné aux *
             )
             syn_btn = gr.Button("Afficher la synthèse", variant="primary")
             gr.Markdown(
-                "<div class='small-note'>Synthèse = <b>extraction</b> de passages clés (sans reformulation). Très rapide.</div>"
+                "<div class='small-note'>Synthèse = extraction de passages clés (sans reformulation). Très rapide.</div>"
             )
 
         with gr.Tab("Question (QA)"):
@@ -282,9 +281,9 @@ Outil de consultation des **articles** du Code de l’éducation, destiné aux *
                 lines=3,
                 max_lines=6,
             )
-            qa_btn = gr.Button("Poser la question", variant="secondary")
+            qa_btn = gr.Button("Poser la question", variant="primary")
             gr.Markdown(
-                "<div class='small-note'><b>Attention :</b> ce mode peut être plus lent. La réponse est une interprétation rédigée par IA, à vérifier sur le texte exact.</div>"
+                "<div class='small-note'> Attention : ce mode peut être plus lent. La réponse est une interprétation rédigée par IA, à vérifier sur le texte exact.</div>"
             )
 
     out = gr.Textbox(label="Réponse", elem_id="answer", lines=12, max_lines=20)
