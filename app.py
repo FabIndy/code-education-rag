@@ -88,35 +88,47 @@ except Exception as e:
 
 
 # ----------------------------
-# Helpers
+# Helpers (display only)
 # ----------------------------
+
+def _render_list(articles) -> str:
+    if not articles:
+        return "Aucun article trouvé."
+    arts = [str(a).strip() for a in articles if str(a).strip()]
+    arts = sorted(set(arts))
+    return "Articles proposés :\n" + "\n".join([f"- {a}" for a in arts])
+
 
 def _format_result(result) -> str:
     """
-    Formats output robustly WITHOUT assuming a strict schema.
-    We do NOT modify any RAG logic, just display what comes back.
+    Formats output robustly WITHOUT changing RAG logic.
+    We keep a minimal/pro feel, but allow debugging via mode.
     """
     if result is None:
-        return "Aucune réponse (result=None)."
+        return "Aucune réponse."
 
     if isinstance(result, str):
-        return result
+        return result.strip() or "Aucune réponse."
 
     if isinstance(result, dict):
-        parts = []
-        if "mode" in result:
-            parts.append(f"Mode: {result['mode']}")
-        if "answer" in result:
-            parts.append(str(result["answer"]))
-        elif "response" in result:
-            parts.append(str(result["response"]))
-        else:
-            parts.append(str(result))
+        mode = str(result.get("mode", "")).strip()
+        answer = result.get("answer", result.get("response", ""))
+        answer = "" if answer is None else str(answer).strip()
+        articles = result.get("articles") or []
 
-        for k in ["sources", "citations", "articles", "context_used", "context"]:
-            if k in result and result[k]:
-                parts.append(f"\n\n---\n{k}:\n{result[k]}")
-        return "\n\n".join(parts)
+        # LIST is usually answer="" and only articles
+        if mode.upper() == "LIST":
+            return _render_list(articles)
+
+        # FULLTEXT / EXPLAIN / QA => show answer
+        footer_parts = []
+        if mode:
+            footer_parts.append(f"Mode : {mode}")
+        if articles:
+            footer_parts.append("Articles : " + ", ".join([str(a) for a in articles]))
+
+        footer = ("\n\n—\n" + " | ".join(footer_parts)) if footer_parts else ""
+        return (answer if answer else "Aucune réponse.") + footer
 
     if isinstance(result, (tuple, list)):
         return "\n\n".join([str(x) for x in result])
@@ -127,12 +139,12 @@ def _format_result(result) -> str:
 def call_core(query: str) -> str:
     q = (query or "").strip()
     if not q:
-        return "Entre une demande (vide = rien à traiter)."
+        return "Entre une demande."
     try:
         result = rag_core.answer_query(q)  # validated logic
         return _format_result(result)
     except Exception:
-        return "Erreur côté application (pas côté utilisateur):\n\n" + traceback.format_exc()
+        return "Erreur côté application :\n\n" + traceback.format_exc()
 
 
 # ----------------------------
@@ -142,9 +154,10 @@ def call_core(query: str) -> str:
 def tab_list(theme: str) -> str:
     t = (theme or "").strip()
     if not t:
-        return "Entre un thème (ex : vacances scolaires, obligation scolaire, conseil de classe)."
+        return "Entre un thème (ex : vacances scolaires, conseil de classe, obligation scolaire)."
     # Force LIST trigger
     return call_core(f"Quels articles parlent de {t} ?")
+
 
 def tab_fulltext(article_id: str) -> str:
     a = (article_id or "").strip()
@@ -153,29 +166,25 @@ def tab_fulltext(article_id: str) -> str:
     # Force FULLTEXT trigger
     return call_core(f"Donne l’intégralité de l’article {a}")
 
-def tab_explain(article_id: str, level: str) -> str:
+
+def tab_synthese(article_id: str) -> str:
     a = (article_id or "").strip()
     if not a:
         return "Entre un identifiant d’article (ex : D422-5)."
-    lvl = (level or "simple").strip().lower()
-    if lvl == "très simple":
-        prompt = f"Explique en termes très simples l’article {a}."
-    elif lvl == "détaillé":
-        prompt = f"Explique l’article {a} de façon détaillée mais concise."
-    else:
-        prompt = f"Explique en termes simples l’article {a}."
-    # Still RAG: rag_core will retrieve the article and enforce citations/refusal rules
-    return call_core(prompt)
+    # IMPORTANT: triggers EXPLAIN in the new rag_core (synthèse/points clés/extraits)
+    return call_core(f"Synthèse (points clés) de l’article {a}")
 
-def tab_advanced(question: str) -> str:
+
+def tab_qa(question: str) -> str:
     q = (question or "").strip()
     if not q:
         return "Entre une question."
-    # Free QA (slow) – clearly labeled in UI
+    # Free QA (slower, interpretative) – warning is added by rag_core
     return call_core(q)
 
+
 def clear_all():
-    return "", "", "", "simple", "", ""
+    return "", "", "", "", ""
 
 
 # ----------------------------
@@ -191,63 +200,60 @@ body, .gradio-container {
   font-size: 15px;
   line-height: 1.5;
 }
-h1, h2, h3 {
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
 .gradio-container {
   max-width: 980px !important;
 }
 #answer textarea {
-  max-height: 420px !important;
+  max-height: 480px !important;
   overflow-y: auto !important;
   font-size: 14px;
   line-height: 1.55;
 }
-.wrap {
-  gap: 0.6rem !important;
+.small-note {
+  font-size: 13px;
+  opacity: 0.9;
 }
 """
 
 THEME = gr.themes.Soft()
 
-with gr.Blocks(title="Assistant Code de l’éducation (RAG)") as demo:
+with gr.Blocks(title="Code de l’éducation — Assistant (RAG)", css=CSS, theme=THEME) as demo:
     gr.Markdown(
         """
-# Assistant Code de l’éducation
-Cet outil recherche dans le Code de l’éducation et répond **uniquement** à partir des articles retrouvés.
+# Code de l’éducation — Assistant (RAG)
 
-### Pour de meilleures performances (recommandé)
-1) **Commencez par lister les articles** (onglet “Trouver des articles”)  
-2) **Consultez le texte exact** d’un article (onglet “Texte exact d’un article”)  
-3) **Demandez une explication uniquement sur un article précis** (onglet “Expliquer un article”)  
+Outil de consultation des **articles** du Code de l’éducation, destiné aux **chefs d’établissement**.
 
-> Le mode “Question avancée” est **lent sur CPU**. Utilisez-le seulement si nécessaire.
+**Méthode recommandée (rapide et fiable)**  
+1) **Trouver les articles** (LIST)  
+2) **Lire le texte exact** (FULLTEXT)  
+3) **Obtenir une synthèse** d’un article (extraction, sans reformulation)
+
+> Le mode **Question (QA)** est plus lent et propose une **interprétation** : à vérifier sur le texte exact.
         """.strip()
     )
 
     gr.Markdown(
         """
-> **Information importante**  
-> Lors du premier lancement, l’application peut nécessiter 1 à 2 minutes d’initialisation.  
-> Ensuite, l’utilisation est immédiate.  
-> En cas d’utilisation simultanée, les demandes sont traitées successivement afin de garantir la fiabilité des réponses.
+> **Note de service**  
+> Au premier lancement, l’application peut nécessiter **1 à 2 minutes** d’initialisation (téléchargement index et modèle).  
+> Ensuite, l’utilisation est immédiate.
         """.strip()
     )
 
     with gr.Tabs():
-        with gr.Tab("Trouver des articles (rapide)"):
+        with gr.Tab("Trouver des articles"):
             list_inp = gr.Textbox(
                 label="Thème",
-                placeholder="Ex : vacances scolaires, obligation scolaire, conseil de classe…",
+                placeholder="Ex : vacances scolaires, conseil de classe, obligation scolaire…",
                 lines=1,
             )
             list_btn = gr.Button("Lister les articles", variant="primary")
             gr.Markdown(
-                "Astuce : ce mode est le plus rapide. Il sert à identifier les bons articles avant tout le reste."
+                "<div class='small-note'>Conseil : commence presque toujours par ici. C’est le plus rapide.</div>"
             )
 
-        with gr.Tab("Texte exact d’un article (rapide)"):
+        with gr.Tab("Texte exact"):
             full_inp = gr.Textbox(
                 label="Identifiant d’article",
                 placeholder="Ex : D422-5",
@@ -255,40 +261,33 @@ Cet outil recherche dans le Code de l’éducation et répond **uniquement** à 
             )
             full_btn = gr.Button("Afficher le texte exact", variant="primary")
             gr.Markdown(
-                "Astuce : utilise ce mode pour obtenir une citation exacte (zéro hallucination)."
+                "<div class='small-note'>Le texte exact est la référence. À utiliser pour vérifier toute interprétation.</div>"
             )
 
-        with gr.Tab("Expliquer un article (plus lent)"):
-            exp_inp = gr.Textbox(
+        with gr.Tab("Synthèse d’un article"):
+            syn_inp = gr.Textbox(
                 label="Identifiant d’article",
                 placeholder="Ex : D422-5",
                 lines=1,
             )
-            exp_level = gr.Dropdown(
-                label="Niveau d’explication",
-                choices=["simple", "très simple", "détaillé"],
-                value="simple",
-            )
-            exp_btn = gr.Button("Expliquer (LLM)", variant="primary")
+            syn_btn = gr.Button("Afficher la synthèse", variant="primary")
             gr.Markdown(
-                "Important : ce mode appelle le LLM → c’est plus lent sur CPU. "
-                "Pour de bonnes performances, reste sur **un article précis**."
+                "<div class='small-note'>Synthèse = <b>extraction</b> de passages clés (sans reformulation). Très rapide.</div>"
             )
 
-        with gr.Tab("Question avancée (lent)"):
-            adv_inp = gr.Textbox(
+        with gr.Tab("Question (QA)"):
+            qa_inp = gr.Textbox(
                 label="Votre question",
-                placeholder="Ex : Un chef d’établissement peut-il organiser un conseil de classe après 18 h ?",
-                lines=2,
-                max_lines=4,
+                placeholder="Ex : Un chef d’établissement peut-il organiser un conseil de classe après 19h ?",
+                lines=3,
+                max_lines=6,
             )
-            adv_btn = gr.Button("Poser la question (lent)", variant="secondary")
+            qa_btn = gr.Button("Poser la question", variant="secondary")
             gr.Markdown(
-                "Ce mode peut être lent sur CPU et peut refuser si les articles retrouvés ne suffisent pas."
+                "<div class='small-note'><b>Attention :</b> ce mode peut être plus lent. La réponse est une interprétation rédigée par IA, à vérifier sur le texte exact.</div>"
             )
 
-    # Shared output (single place to read answers)
-    out = gr.Textbox(label="Réponse", elem_id="answer", lines=12, max_lines=18)
+    out = gr.Textbox(label="Réponse", elem_id="answer", lines=12, max_lines=20)
 
     with gr.Row():
         clear = gr.Button("Effacer", variant="secondary")
@@ -296,27 +295,26 @@ Cet outil recherche dans le Code de l’éducation et répond **uniquement** à 
     # Wire actions
     list_btn.click(tab_list, inputs=list_inp, outputs=out)
     full_btn.click(tab_fulltext, inputs=full_inp, outputs=out)
-    exp_btn.click(tab_explain, inputs=[exp_inp, exp_level], outputs=out)
-    adv_btn.click(tab_advanced, inputs=adv_inp, outputs=out)
+    syn_btn.click(tab_synthese, inputs=syn_inp, outputs=out)
+    qa_btn.click(tab_qa, inputs=qa_inp, outputs=out)
+
     clear.click(
         clear_all,
-        outputs=[list_inp, full_inp, exp_inp, exp_level, adv_inp, out],
+        outputs=[list_inp, full_inp, syn_inp, qa_inp, out],
     )
 
     with gr.Accordion("Exemples", open=False):
         gr.Markdown(
-            "- Trouver : `vacances scolaires`\n"
-            "- Texte exact : `D422-5`\n"
-            "- Expliquer : `D422-5`\n"
-            "- Avancé : `Quelles sont les conditions de nomination d'un chef d'établissement ? Cite uniquement les articles fournis.`"
+            "- **Trouver des articles** : `vacances scolaires`\n"
+            "- **Texte exact** : `D422-5`\n"
+            "- **Synthèse** : `D422-5`\n"
+            "- **QA** : `Un chef d’établissement peut-il organiser un conseil de classe après 19h ?`\n"
+            "- **QA** : `Explique-moi en termes simples l’article D422-5.`"
         )
 
 
 if __name__ == "__main__":
-    # Pass css/theme to launch (Gradio 6.x)
     demo.launch(
         server_name="0.0.0.0",
         server_port=7860,
-        css=CSS,
-        theme=THEME,
     )

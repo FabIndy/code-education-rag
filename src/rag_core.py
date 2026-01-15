@@ -2,27 +2,22 @@
 # -*- coding: utf-8 -*-
 
 """
-rag_core.py – EXPLAIN ultra rapide via résumé extractif (text mining)
+rag_core.py – Modes :
+- LIST     : rapide (FAISS, pas de LLM)
+- FULLTEXT : rapide (texte exact depuis JSONL, pas de LLM)
+- EXPLAIN  : rapide -> en réalité une SYNTHÈSE extractive (text mining), pas une explication
+- QA       : présent, mais accéléré (moins de garde-fous, avertissement utilisateur)
 
-Objectif :
-- LIST & FULLTEXT restent instantanés (pas de LLM)
-- EXPLAIN devient très rapide : extraction de 3–6 segments clés de l’article
-- QA reste possible (LLM), mais lent (CPU)
-
-Principe EXPLAIN :
-- ID d’article obligatoire, sinon refus.
-- On charge le texte exact de l’article depuis chunks_articles.jsonl
-- On produit une "explication" par extraction (aucune génération) -> zéro hallucination
-- Optionnel : reformulation LLM sur le résumé (désactivé par défaut)
-
-Ce fichier remplace le précédent (qui envoyait l’article intégral au LLM en EXPLAIN).
+Notes produit :
+- EXPLAIN = synthèse (extraits du texte), déterministe -> zéro hallucination
+- QA = interprétation/réponse rédigée par LLM (CPU) -> plus lent, à vérifier sur les textes
 """
 
 import json
 import os
 import re
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 
 from langchain_community.vectorstores import FAISS
 from langchain_huggingface import HuggingFaceEmbeddings
@@ -36,25 +31,37 @@ DB_DIR = Path("db/faiss_code_edu_by_article")
 
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
-TOP_K_FINAL = 3
-
 SNIPPET_CHARS = 260
 
-# --- Résumé extractif ---
-EXTRACT_MAX_SEGMENTS = 5          # nb max de segments extraits
-EXTRACT_MAX_CHARS_TOTAL = 900     # garde-fou (résumé total)
-EXTRACT_MIN_SEG_LEN = 30          # ignore segments trop courts
-EXTRACT_MAX_SEG_LEN = 420         # tronque segments trop longs
+# --- EXPLAIN (synthèse extractive) ---
+EXTRACT_MAX_SEGMENTS = 5
+EXTRACT_MAX_CHARS_TOTAL = 900
+EXTRACT_MIN_SEG_LEN = 30
+EXTRACT_MAX_SEG_LEN = 420
 
-# option : reformulation LLM sur résumé extractif (OFF par défaut)
-EXPLAIN_USE_LLM = os.environ.get("EXPLAIN_USE_LLM", "0").strip() == "1"
+# --- QA : accélération ---
+QA_TOP_K_FINAL = int(os.environ.get("QA_TOP_K_FINAL", "2"))          # 1 ou 2 conseillé sur CPU
+QA_DOC_MAX_CHARS = int(os.environ.get("QA_DOC_MAX_CHARS", "700"))   # tronque le contexte envoyé au LLM
+QA_MAX_TOKENS = int(os.environ.get("QA_MAX_TOKENS", "140"))         # court
+QA_TEMPERATURE = float(os.environ.get("QA_TEMPERATURE", "0.1"))     # stable
 
 ARTICLE_ID_RE = re.compile(
     r"\b(?:article\s+)?([LDR]\s?\d{1,4}(?:[.-]\d+){0,4})\b",
     flags=re.IGNORECASE,
 )
 
+# On garde les triggers, mais on va router autrement :
+# - EXPLAIN = "Synthèse (extraction)" => nécessite ID article
+# - QA accepte aussi les formulations "explique-moi en termes simples..." -> QA
 EXPLAIN_TRIGGERS = [
+    "synthèse", "synthese", "points clés", "points cles",
+    "extraits", "extrait", "résumé extractif", "resume extractif",
+]
+
+# On garde aussi "explique/résume" mais attention :
+# si la demande contient "explique" + ID et qu'on veut une explication LLM => QA.
+# si la demande contient "synthèse" / "points clés" => EXPLAIN.
+EXPLAINISH_WORDS = [
     "explique", "expliquer", "explication",
     "résume", "resume", "résumé", "reformule", "simplifie",
     "en termes simples", "vulgarise", "clarifie",
@@ -74,17 +81,23 @@ FULLTEXT_TRIGGERS = [
 ]
 
 _REFUSAL = "Je ne peux pas répondre avec certitude à partir des articles fournis."
+
 _EXPLAIN_REFUSAL = (
-    "Pour expliquer ou résumer, indique un identifiant d’article (ex : D422-5). "
+    "Pour produire une synthèse extractive, indique un identifiant d’article (ex : D422-5). "
     "Sinon, commence par : \"Quels articles parlent de … ?\""
 )
 
-# ==================== LLM INIT (QA + option EXPLAIN LLM) ====================
+_QA_WARNING = (
+    "Mode QA (interprétation) : la réponse ci-dessous est rédigée par un modèle IA sur CPU. "
+    "Elle peut être incomplète ou imprécise. Vérifie toujours sur le texte exact des articles."
+)
 
-# Le LLM est utile pour QA. Pour EXPLAIN "très vite", on le désactive par défaut.
+
+# ==================== LLM INIT ====================
+# n_ctx réduit pour accélérer QA sur CPU.
 llm = Llama(
     model_path="models/model.gguf",
-    n_ctx=1024,         # réduit pour CPU
+    n_ctx=1024,
     n_threads=10,
     n_batch=128,
     verbose=False,
@@ -94,21 +107,8 @@ llm = Llama(
 def llm_generate_qa(prompt: str) -> str:
     out = llm.create_chat_completion(
         messages=[{"role": "user", "content": prompt}],
-        temperature=0.1,
-        max_tokens=120,
-    )
-    return out["choices"][0]["message"]["content"].strip()
-
-
-def llm_generate_explain_from_summary(prompt: str) -> str:
-    """
-    Reformulation optionnelle du résumé extractif.
-    On reste court pour ne pas exploser la latence CPU.
-    """
-    out = llm.create_chat_completion(
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
-        max_tokens=160,
+        temperature=QA_TEMPERATURE,
+        max_tokens=QA_MAX_TOKENS,
     )
     return out["choices"][0]["message"]["content"].strip()
 
@@ -122,21 +122,6 @@ def normalize_article_id(raw: str) -> str:
 def extract_article_id(q: str) -> Optional[str]:
     m = ARTICLE_ID_RE.search(q or "")
     return normalize_article_id(m.group(1)) if m else None
-
-
-def is_explain_request(q: str) -> bool:
-    ql = (q or "").lower()
-    return any(t in ql for t in EXPLAIN_TRIGGERS)
-
-
-def is_list_request(q: str) -> bool:
-    ql = (q or "").lower()
-    return any(t in ql for t in LIST_TRIGGERS)
-
-
-def is_fulltext_request(q: str) -> bool:
-    ql = (q or "").lower()
-    return any(t in ql for t in FULLTEXT_TRIGGERS)
 
 
 def safe_snippet(text: str, n: int) -> str:
@@ -159,6 +144,27 @@ def load_article_text(article_id: str) -> Optional[str]:
     return None
 
 
+def is_list_request(q: str) -> bool:
+    ql = (q or "").lower()
+    return any(t in ql for t in LIST_TRIGGERS)
+
+
+def is_fulltext_request(q: str) -> bool:
+    ql = (q or "").lower()
+    return any(t in ql for t in FULLTEXT_TRIGGERS)
+
+
+def is_explain_synthesis_request(q: str) -> bool:
+    """
+    EXPLAIN = synthèse extractive si :
+    - le texte contient des marqueurs explicites de synthèse/points clés/extraits
+    ET
+    - un ID d'article est présent
+    """
+    ql = (q or "").lower()
+    return any(t in ql for t in EXPLAIN_TRIGGERS)
+
+
 # ==================== VECTORSTORE ====================
 
 _VS: Optional[FAISS] = None
@@ -179,34 +185,23 @@ def get_vectorstore() -> FAISS:
 # ==================== EXTRACTIVE SUMMARY (FAST) ====================
 
 _NORMATIVE_PATTERNS = [
-    # Verbes normatifs / obligations
     r"\bdoit\b", r"\bdoivent\b", r"\best\b", r"\bsont\b",
     r"\bpeut\b", r"\bpeuvent\b",
     r"\best tenu\b", r"\bsont tenus\b", r"\best tenu de\b",
-    r"\best interdit\b", r"\bsont interdits\b", r"\bil est interdit\b",
+    r"\best interdit\b", r"\bil est interdit\b",
     r"\bobligatoire\b", r"\bobligation\b",
-    # Conditions / exceptions
     r"\bsi\b", r"\blorsque\b", r"\bsauf\b", r"\bà condition\b", r"\ba condition\b",
     r"\bdans le cas\b", r"\ben cas\b", r"\btoutefois\b",
-    # Structure
     r"\bI\.\b", r"\bII\.\b", r"\bIII\.\b", r"\b1°\b", r"\b2°\b", r"\b3°\b",
 ]
 
 
 def _split_into_segments(text: str) -> List[str]:
-    """
-    Découpe grossière mais robuste pour du juridique :
-    - on coupe par lignes / alinéas
-    - puis on recoupe si lignes trop longues via ; .
-    """
     if not text:
         return []
-
-    # 1) alinéas
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     segs: List[str] = []
     for ln in lines:
-        # 2) recoupe douce
         if len(ln) > 600:
             parts = re.split(r"(?<=[.;:])\s+", ln)
             segs.extend([p.strip() for p in parts if p.strip()])
@@ -221,23 +216,21 @@ def _score_segment(seg: str) -> int:
     for pat in _NORMATIVE_PATTERNS:
         if re.search(pat, low, flags=re.IGNORECASE):
             s += 2
-    # bonus si segment contient des marqueurs juridiques
     if re.search(r"\b(décret|arrêté|loi|code)\b", low):
         s += 1
-    # pénalité si segment trop long (moins lisible)
     if len(seg) > 450:
         s -= 1
     return s
 
 
-def extractive_explain(article_id: str, article_text: str) -> str:
+def extractive_summary(article_id: str, article_text: str) -> str:
     """
-    Produit une 'explication' très rapide :
+    SYNTHÈSE extractive (rapide) :
     - sélection de segments clés (extraction)
     - aucune génération => zéro hallucination
     """
     segs = _split_into_segments(article_text)
-    cleaned = []
+    cleaned: List[str] = []
     for s in segs:
         s = " ".join(s.split())
         if len(s) < EXTRACT_MIN_SEG_LEN:
@@ -247,16 +240,14 @@ def extractive_explain(article_id: str, article_text: str) -> str:
         cleaned.append(s)
 
     if not cleaned:
-        return f"Résumé impossible : texte vide ou non exploitable.\n\nArticles cités : {article_id}"
+        return f"Synthèse impossible : texte vide ou non exploitable.\n\nArticles cités : {article_id}"
 
     scored = sorted((( _score_segment(s), s) for s in cleaned), key=lambda x: x[0], reverse=True)
 
-    # garde ceux qui ont un score positif, sinon fallback sur les premiers segments
     picked = [s for (sc, s) in scored if sc > 0][:EXTRACT_MAX_SEGMENTS]
     if not picked:
         picked = cleaned[:min(EXTRACT_MAX_SEGMENTS, len(cleaned))]
 
-    # garde-fou longueur totale
     out_parts = []
     total = 0
     for s in picked:
@@ -266,36 +257,35 @@ def extractive_explain(article_id: str, article_text: str) -> str:
         total += len(s)
 
     body = (
-        "Points clés (extraction du texte, sans reformulation) :\n"
+        "Synthèse (extraits du texte, sans reformulation) :\n"
         + "\n".join(out_parts)
     )
     return f"{body}\n\nArticles cités : {article_id}"
 
 
-def build_explain_llm_prompt(article_id: str, extractive_summary: str) -> str:
+# ==================== QA PROMPT (FAST) ====================
+
+def _truncate(s: str, n: int) -> str:
+    if not s:
+        return ""
+    s = s.strip()
+    return s if len(s) <= n else s[:n].rstrip() + "\n[...]\n"
+
+
+def build_qa_prompt_fast(question: str, context: str, sources: List[str]) -> str:
     """
-    Reformulation LLM optionnelle sur RÉSUMÉ COURT (pas sur l’article intégral).
+    Prompt QA volontairement plus léger :
+    - on autorise une réponse "interprétative"
+    - on demande de rester aligné sur le contexte, sans prétendre à l'exactitude parfaite
+    - pas d'obligation de format strict qui pourrait provoquer des refus
     """
-    return f"""Tu es un assistant pédagogique. Tu dois reformuler en termes simples le contenu fourni.
-Interdictions : rien inventer, rien ajouter, pas d’autres articles.
-Tu dois rester fidèle aux points ci-dessous.
+    src = ", ".join(sources)
+    return f"""Tu es un assistant qui aide à comprendre le Code de l'éducation (France).
 
-CONTENU (extrait du texte) :
-{extractive_summary}
-
-Donne une explication en 4–6 phrases maximum.
-Dernière ligne : Articles cités : {article_id}
-"""
-
-
-def build_qa_prompt(question: str, context: str, allowed: List[str]) -> str:
-    return f"""
-Tu es un assistant juridique spécialisé dans le Code de l'éducation.
-
-RÈGLES STRICTES :
-- Tu réponds uniquement à partir du contexte
-- Tu cites uniquement : {", ".join(allowed)}
-- Sinon tu refuses
+CONTRAINTE :
+- Appuie-toi en priorité sur le CONTEXTE fourni.
+- Si l'information n'est pas dans le contexte, dis-le simplement.
+- Réponse courte, pratique, 5-8 phrases max.
 
 QUESTION :
 {question}
@@ -303,10 +293,8 @@ QUESTION :
 CONTEXTE :
 {context}
 
-FORMAT FINAL :
-Réponse courte.
-Dernière ligne : Articles cités : A, B
-""".strip()
+Indique à la fin : "Sources (articles) : {src}"
+"""
 
 
 # ==================== CORE ====================
@@ -317,33 +305,6 @@ def answer_query(q: str) -> Dict[str, Any]:
         return {"mode": "QA", "answer": _REFUSAL, "articles": []}
 
     article_id = extract_article_id(q)
-
-    # ---------- EXPLAIN (FAST) ----------
-    if is_explain_request(q):
-        if not article_id:
-            return {"mode": "EXPLAIN", "answer": _EXPLAIN_REFUSAL, "articles": []}
-
-        text = load_article_text(article_id)
-        if not text:
-            return {"mode": "EXPLAIN", "answer": f"Article {article_id} introuvable.", "articles": []}
-
-        # 1) explication immédiate par extraction (très rapide)
-        extractive = extractive_explain(article_id, text)
-
-        # 2) optionnel : mini reformulation LLM sur le résumé (pas sur l’article)
-        if EXPLAIN_USE_LLM:
-            try:
-                prompt = build_explain_llm_prompt(article_id, extractive)
-                llm_ans = llm_generate_explain_from_summary(prompt).strip()
-                # garantie citation
-                if "Articles cités" not in llm_ans:
-                    llm_ans = llm_ans.rstrip() + f"\n\nArticles cités : {article_id}"
-                return {"mode": "EXPLAIN", "answer": llm_ans, "articles": [article_id]}
-            except Exception:
-                # fallback extractif si souci LLM
-                return {"mode": "EXPLAIN", "answer": extractive, "articles": [article_id]}
-
-        return {"mode": "EXPLAIN", "answer": extractive, "articles": [article_id]}
 
     # ---------- FULLTEXT ----------
     if article_id and is_fulltext_request(q):
@@ -357,13 +318,41 @@ def answer_query(q: str) -> Dict[str, Any]:
         arts = list({normalize_article_id(d.metadata.get("article_id", "")) for d in docs})
         return {"mode": "LIST", "answer": "", "articles": arts}
 
-    # ---------- QA ----------
+    # ---------- EXPLAIN (SYNTHÈSE extractive) ----------
+    # On déclenche EXPLAIN uniquement si la demande explicite "synthèse/points clés/extraits"
+    # + ID article. Sinon, les "explique-moi..." partent en QA (interprétation).
+    if is_explain_synthesis_request(q):
+        if not article_id:
+            return {"mode": "EXPLAIN", "answer": _EXPLAIN_REFUSAL, "articles": []}
+
+        text = load_article_text(article_id)
+        if not text:
+            return {"mode": "EXPLAIN", "answer": f"Article {article_id} introuvable.", "articles": []}
+
+        summary = extractive_summary(article_id, text)
+        return {"mode": "EXPLAIN", "answer": summary, "articles": [article_id]}
+
+    # ---------- QA (FAST) ----------
+    # Inclut :
+    # - questions ouvertes ("Un chef d'établissement peut-il...")
+    # - "explique-moi en termes simples l'article X" => QA (interprétation)
     vs = get_vectorstore()
-    docs = vs.similarity_search(q, k=TOP_K_FINAL)
-    context = "\n\n".join(d.page_content for d in docs)
-    articles = [normalize_article_id(d.metadata.get("article_id", "")) for d in docs]
+    docs = vs.similarity_search(q, k=max(1, QA_TOP_K_FINAL))
+    sources = [normalize_article_id(d.metadata.get("article_id", "")) for d in docs]
 
-    prompt = build_qa_prompt(q, context, articles)
-    answer = llm_generate_qa(prompt)
+    # Contexte tronqué pour réduire latence CPU
+    ctx_parts: List[str] = []
+    for d in docs[:max(1, QA_TOP_K_FINAL)]:
+        aid = normalize_article_id(d.metadata.get("article_id", "UNKNOWN"))
+        txt = _truncate(d.page_content or "", QA_DOC_MAX_CHARS)
+        ctx_parts.append(f"[{aid}]\n{txt}")
 
-    return {"mode": "QA", "answer": answer, "articles": articles}
+    context = "\n\n".join(ctx_parts).strip()
+
+    prompt = build_qa_prompt_fast(q, context, sources)
+    ans = llm_generate_qa(prompt).strip()
+
+    # On ajoute un avertissement clair au-dessus
+    final = f"{_QA_WARNING}\n\n{ans}"
+
+    return {"mode": "QA", "answer": final, "articles": sources}
