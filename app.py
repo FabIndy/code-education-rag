@@ -120,7 +120,7 @@ def _format_result(result) -> str:
         if mode.upper() == "LIST":
             return _render_list(articles)
 
-        # FULLTEXT / EXPLAIN / QA => show answer
+        # Other modes => show answer + footer
         footer_parts = []
         if mode:
             footer_parts.append(f"Mode : {mode}")
@@ -155,7 +155,7 @@ def tab_list(theme: str) -> str:
     t = (theme or "").strip()
     if not t:
         return "Entre un thème (ex : vacances scolaires, conseil de classe, obligation scolaire)."
-    # Force LIST trigger
+    # Force LIST trigger (rag_core will route)
     return call_core(f"Quels articles parlent de {t} ?")
 
 
@@ -171,8 +171,16 @@ def tab_synthese(article_id: str) -> str:
     a = (article_id or "").strip()
     if not a:
         return "Entre un identifiant d’article (ex : D422-5)."
-    # IMPORTANT: triggers EXPLAIN in the new rag_core (synthèse/points clés/extraits)
+    # Triggers SYNTHESIS routing in rag_core (via explain/synthèse triggers)
     return call_core(f"Synthèse (points clés) de l’article {a}")
+
+
+def tab_summary_ai(article_id: str) -> str:
+    a = (article_id or "").strip()
+    if not a:
+        return "Entre un identifiant d’article (ex : D422-5)."
+    # Triggers SUMMARY_AI routing in rag_core (new)
+    return call_core(f"Résumé IA de l’article {a}")
 
 
 def tab_qa(question: str) -> str:
@@ -224,12 +232,14 @@ with gr.Blocks(title="Code de l’éducation — Assistant (RAG)", css=CSS, them
 
 Outil de consultation des articles du Code de l’éducation, destiné aux chefs d’établissement.
 
-Méthode recommandée (rapide et fiable)  
-1) Trouver les articles (LIST)  
-2) Lire le texte exact (FULLTEXT)  
-3) Obtenir une synthèse d’un article (extraction, sans reformulation)
+Méthode recommandée (simple et robuste)
+1) **Trouver des articles** (LIST)
+2) **Lire le texte officiel** (FULLTEXT)
+3) **Résumé** : au choix
+   - **Extraits officiels (fiable)** : passages clés copiés du texte (sans reformulation)
+   - **Résumé IA** : reformulation pour lecture rapide (peut contenir des erreurs)
 
-> Le mode Question (QA) est lent et propose une interprétation : à vérifier sur le texte exact.
+> Le mode Question (IA) est interprétatif : à vérifier sur le texte officiel.
         """.strip()
     )
 
@@ -241,52 +251,63 @@ Méthode recommandée (rapide et fiable)
     )
 
     with gr.Tabs():
+        # 1) LIST
         with gr.Tab("Trouver des articles"):
             list_inp = gr.Textbox(
                 label="Thème",
                 placeholder="Ex : vacances scolaires, conseil de classe, obligation scolaire…",
                 lines=1,
             )
-            list_btn = gr.Button("Lister les articles", variant="primary")
+            list_btn = gr.Button("Rechercher", variant="primary")
             gr.Markdown(
                 "<div class='small-note'>Conseil : commence presque toujours par ici. C’est le plus rapide.</div>"
             )
 
-        with gr.Tab("Texte exact"):
+        # 2) FULLTEXT
+        with gr.Tab("Texte officiel"):
             full_inp = gr.Textbox(
                 label="Identifiant d’article",
                 placeholder="Ex : D422-5",
                 lines=1,
             )
-            full_btn = gr.Button("Afficher le texte exact", variant="primary")
+            full_btn = gr.Button("Afficher", variant="primary")
             gr.Markdown(
-                "<div class='small-note'>Le texte exact est la référence. À utiliser pour vérifier toute interprétation.</div>"
+                "<div class='small-note'>Le texte officiel est la référence. À utiliser pour vérifier toute interprétation.</div>"
             )
 
-        with gr.Tab("Synthèse d’un article"):
+        # 3) RESUME (SYNTHESIS + SUMMARY_AI)
+        with gr.Tab("Résumé"):
             syn_inp = gr.Textbox(
                 label="Identifiant d’article",
                 placeholder="Ex : D422-5",
                 lines=1,
             )
-            syn_btn = gr.Button("Afficher la synthèse", variant="primary")
-            gr.Markdown(
-                "<div class='small-note'>Synthèse = extraction de passages clés (sans reformulation). Très rapide.</div>"
-            )
 
-        with gr.Tab("Question (QA)"):
-            qa_inp = gr.Textbox(
-                label="Votre question",
-                placeholder="Ex : Un chef d’établissement peut-il organiser un conseil de classe après 19h ?",
-                lines=3,
-                max_lines=6,
-            )
-            qa_btn = gr.Button("Poser la question", variant="primary")
+            with gr.Row():
+                syn_btn = gr.Button("Extraits officiels (fiable)", variant="primary")
+                sum_btn = gr.Button("Résumé IA (peut contenir des erreurs)", variant="secondary")
+
             gr.Markdown(
-                "<div class='small-note'> Attention : ce mode peut être plus lent. La réponse est une interprétation rédigée par IA, à vérifier sur le texte exact.</div>"
+                "<div class='small-note'>"
+                "<b>Extraits officiels</b> = passages clés copiés du texte officiel (sans reformulation). "
+                "<b>Résumé IA</b> = reformulation pour lecture rapide : à vérifier sur le texte officiel."
+                "</div>"
             )
 
     out = gr.Textbox(label="Réponse", elem_id="answer", lines=12, max_lines=20)
+
+    # Advanced QA (collapsed)
+    with gr.Accordion("Avancé : Question (IA)", open=False):
+        qa_inp = gr.Textbox(
+            label="Votre question",
+            placeholder="Ex : Un chef d’établissement peut-il organiser un conseil de classe après 19h ?",
+            lines=3,
+            max_lines=6,
+        )
+        qa_btn = gr.Button("Poser la question", variant="primary")
+        gr.Markdown(
+            "<div class='small-note'>Attention : réponse rédigée par IA, risque d’erreur. Toujours vérifier sur le texte officiel.</div>"
+        )
 
     with gr.Row():
         clear = gr.Button("Effacer", variant="secondary")
@@ -294,7 +315,10 @@ Méthode recommandée (rapide et fiable)
     # Wire actions
     list_btn.click(tab_list, inputs=list_inp, outputs=out)
     full_btn.click(tab_fulltext, inputs=full_inp, outputs=out)
+
     syn_btn.click(tab_synthese, inputs=syn_inp, outputs=out)
+    sum_btn.click(tab_summary_ai, inputs=syn_inp, outputs=out)
+
     qa_btn.click(tab_qa, inputs=qa_inp, outputs=out)
 
     clear.click(
@@ -305,10 +329,10 @@ Méthode recommandée (rapide et fiable)
     with gr.Accordion("Exemples", open=False):
         gr.Markdown(
             "- **Trouver des articles** : `vacances scolaires`\n"
-            "- **Texte exact** : `D422-5`\n"
-            "- **Synthèse** : `D422-5`\n"
-            "- **QA** : `Un chef d’établissement peut-il organiser un conseil de classe après 19h ?`\n"
-            "- **QA** : `Explique-moi en termes simples l’article D422-5.`"
+            "- **Texte officiel** : `D422-5`\n"
+            "- **Résumé / Extraits officiels** : `D422-5`\n"
+            "- **Résumé / Résumé IA** : `D422-5`\n"
+            "- **Question (IA)** : `Un chef d’établissement peut-il organiser un conseil de classe après 19h ?`\n"
         )
 
 
