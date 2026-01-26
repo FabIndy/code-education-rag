@@ -50,9 +50,9 @@ SUMMARY_WARNING = (
 )
 
 # Réglages simples (on les déplacera ensuite dans config.py)
-SUMMARY_DOC_MAX_CHARS = 1200
-SUMMARY_MAX_TOKENS = 180
-SUMMARY_TEMPERATURE = 0.2
+SUMMARY_DOC_MAX_CHARS = 600
+SUMMARY_MAX_TOKENS = 80
+SUMMARY_TEMPERATURE = 0.1
 
 
 def is_summary_request(q: str) -> bool:
@@ -68,7 +68,7 @@ TÂCHE : produire un résumé fidèle et utile, sans inventer.
 RÈGLES :
 - Ne cite QUE ce qui est présent dans le texte.
 - Pas d’ajout d’information extérieure.
-- 4 à 8 puces maximum.
+- 4 puces maximum, 1 ligne par puce, 60 mots maximum au total.
 - Style neutre, factuel.
 - Si le texte est très court, reformule simplement l’idée centrale en 2 à 4 puces.
 
