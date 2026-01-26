@@ -1,15 +1,14 @@
+
 # src/rag_core.py
 from __future__ import annotations
+
 from typing import Dict, Any, List
 import json
-
 
 from src import list as list_mode
 from src import fulltext as fulltext_mode
 from src import synthesis as synthesis_mode
 from src import qa as qa_mode
-from src import resources
-
 
 from src.config import (
     CHUNKS_PATH,
@@ -33,12 +32,57 @@ from src.utils import (
 from src.resources import get_vectorstore, get_llm
 
 
+# ====================
+# MODE SUMMARY_AI (temporaire dans rag_core)
+# ====================
+
+# Triggers locaux (on les déplacera ensuite dans config.py + utils.py)
+SUMMARY_TRIGGERS = [
+    "résumé ia", "resume ia",
+    "résumé", "resume",
+    "résumer", "resumer",
+    "summary",
+]
+
+SUMMARY_WARNING = (
+    "Résumé IA : reformulation automatique (peut contenir des erreurs ou omissions). "
+    "Vérifie toujours sur le texte officiel."
+)
+
+# Réglages simples (on les déplacera ensuite dans config.py)
+SUMMARY_DOC_MAX_CHARS = 1200
+SUMMARY_MAX_TOKENS = 180
+SUMMARY_TEMPERATURE = 0.2
+
+
+def is_summary_request(q: str) -> bool:
+    ql = (q or "").lower()
+    return any(t in ql for t in SUMMARY_TRIGGERS)
+
+
+def build_summary_prompt(article_id: str, article_text: str) -> str:
+    # Prompt minimal, robuste, orienté "zéro invention"
+    return f"""Tu aides un professionnel à lire rapidement un article du Code de l'éducation (France).
+
+TÂCHE : produire un résumé fidèle et utile, sans inventer.
+RÈGLES :
+- Ne cite QUE ce qui est présent dans le texte.
+- Pas d’ajout d’information extérieure.
+- 4 à 8 puces maximum.
+- Style neutre, factuel.
+- Si le texte est très court, reformule simplement l’idée centrale en 2 à 4 puces.
+
+ARTICLE {article_id} (texte officiel) :
+{article_text}
+"""
+
 
 # ====================
 # CHARGEMENT CORPUS (UNE FOIS)
 # ====================
 
 _ARTICLES: Dict[str, str] | None = None
+
 
 def get_all_articles() -> Dict[str, str]:
     global _ARTICLES
@@ -106,6 +150,40 @@ def _qa_answer(question: str) -> Dict[str, Any]:
 
 
 # ====================
+# SUMMARY_AI
+# ====================
+
+def _summary_ai(article_id: str) -> Dict[str, Any]:
+    article_id = normalize_article_id(article_id)
+    text = load_article_text(article_id)
+
+    if not text:
+        return {
+            "mode": "SUMMARY_AI",
+            "answer": f"Article {article_id} introuvable.",
+            "articles": [],
+        }
+
+    short_text = qa_mode.truncate_text(text, SUMMARY_DOC_MAX_CHARS)
+    prompt = build_summary_prompt(article_id, short_text)
+
+    # On réutilise le moteur LLM existant sans toucher à qa.py
+    cfg = qa_mode.QAConfig(
+        qa_top_k_final=1,  # non utilisé ici mais requis par la dataclass
+        qa_doc_max_chars=SUMMARY_DOC_MAX_CHARS,
+        qa_max_tokens=SUMMARY_MAX_TOKENS,
+        qa_temperature=SUMMARY_TEMPERATURE,
+    )
+
+    ans = qa_mode.llm_generate_qa(get_llm(), prompt, cfg=cfg).strip()
+    return {
+        "mode": "SUMMARY_AI",
+        "answer": f"{SUMMARY_WARNING}\n\n{ans}",
+        "articles": [article_id],
+    }
+
+
+# ====================
 # ROUTEUR
 # ====================
 
@@ -126,12 +204,16 @@ def answer_query(q: str) -> Dict[str, Any]:
             "articles": [article_id],
         }
 
-    # LIST (LEXICAL-FIRST)
+    # SUMMARY_AI (doit passer AVANT les fallbacks LIST)
+    if article_id and is_summary_request(q):
+        return _summary_ai(article_id)
+
+    # LIST (LEXICAL-FIRST) — IMPORTANT : ne charge pas FAISS ici
     if is_list_request(q):
         return list_mode.list_articles(
             q,
-            articles=get_all_articles(),   # CORPUS COMPLET
-            vs=get_vectorstore(),          # fallback uniquement
+            articles=get_all_articles(),
+            vs=None,  # <-- crucial pour HF: pas de chargement FAISS inutile
             normalize_article_id=normalize_article_id,
             list_triggers=LIST_TRIGGERS,
             cfg=list_mode.ListConfig(),
@@ -157,18 +239,16 @@ def answer_query(q: str) -> Dict[str, Any]:
             "articles": [article_id],
         }
 
-   
-    # LIST par défaut si requête courte (nominale)
+    # LIST par défaut si requête courte (nominale) — ne charge pas FAISS ici non plus
     if len(q.split()) <= 5:
         return list_mode.list_articles(
             q,
             articles=get_all_articles(),
-            vs=get_vectorstore(),
+            vs=None,  # <-- crucial pour HF
             normalize_article_id=normalize_article_id,
             list_triggers=LIST_TRIGGERS,
             cfg=list_mode.ListConfig(),
         )
 
-    # QA explicite uniquement
+    # QA
     return _qa_answer(q)
-
