@@ -1,7 +1,9 @@
 # src/utils.py
 from __future__ import annotations
 from typing import Optional
-from config import ARTICLE_ID_RE, LIST_TRIGGERS, FULLTEXT_TRIGGERS, EXPLAIN_TRIGGERS
+
+from src.config import ARTICLE_ID_RE, LIST_TRIGGERS, FULLTEXT_TRIGGERS, EXPLAIN_TRIGGERS
+
 
 
 def normalize_article_id(raw: str) -> str:

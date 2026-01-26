@@ -3,12 +3,15 @@ from __future__ import annotations
 from typing import Dict, Any, List
 import json
 
-import list as list_mode
-import fulltext as fulltext_mode
-import synthesis as synthesis_mode
-import qa as qa_mode
 
-from config import (
+from src import list as list_mode
+from src import fulltext as fulltext_mode
+from src import synthesis as synthesis_mode
+from src import qa as qa_mode
+from src import resources
+
+
+from src.config import (
     CHUNKS_PATH,
     LIST_TRIGGERS,
     REFUSAL,
@@ -19,14 +22,16 @@ from config import (
     QA_MAX_TOKENS,
     QA_TEMPERATURE,
 )
-from utils import (
+from src.utils import (
     normalize_article_id,
     extract_article_id,
     is_list_request,
     is_fulltext_request,
     is_synthesis_request,
 )
-from resources import get_vectorstore, get_llm
+
+from src.resources import get_vectorstore, get_llm
+
 
 
 # ====================
