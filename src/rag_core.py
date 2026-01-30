@@ -1,9 +1,9 @@
-
 # src/rag_core.py
 from __future__ import annotations
 
 from typing import Dict, Any, List
 import json
+import os
 
 from src import list as list_mode
 from src import fulltext as fulltext_mode
@@ -18,8 +18,6 @@ from src.config import (
     QA_WARNING,
     QA_TOP_K_FINAL,
     QA_DOC_MAX_CHARS,
-    QA_MAX_TOKENS,
-    QA_TEMPERATURE,
 )
 from src.utils import (
     normalize_article_id,
@@ -28,20 +26,17 @@ from src.utils import (
     is_fulltext_request,
     is_synthesis_request,
 )
-
-from src.resources import get_vectorstore, get_llm
+from src.resources import get_vectorstore, groq_max_tokens_for
 
 
 # ====================
-# MODE SUMMARY_AI (temporaire dans rag_core)
+# SUMMARY_AI (Groq-only, rapide)
 # ====================
 
-# Triggers locaux (on les déplacera ensuite dans config.py + utils.py)
 SUMMARY_TRIGGERS = [
     "résumé ia", "resume ia",
-    "résumé", "resume",
-    "résumer", "resumer",
-    "summary",
+    "résume ia", "resume-ia",
+    "summary ia", "ai summary",
 ]
 
 SUMMARY_WARNING = (
@@ -49,32 +44,68 @@ SUMMARY_WARNING = (
     "Vérifie toujours sur le texte officiel."
 )
 
-# Réglages simples (on les déplacera ensuite dans config.py)
-SUMMARY_DOC_MAX_CHARS = 600
-SUMMARY_MAX_TOKENS = 80
-SUMMARY_TEMPERATURE = 0.1
-
 
 def is_summary_request(q: str) -> bool:
     ql = (q or "").lower()
     return any(t in ql for t in SUMMARY_TRIGGERS)
 
 
-def build_summary_prompt(article_id: str, article_text: str) -> str:
-    # Prompt minimal, robuste, orienté "zéro invention"
-    return f"""Tu aides un professionnel à lire rapidement un article du Code de l'éducation (France).
+def _build_summary_context_from_extractive(article_id: str, full_text: str) -> str:
+    """
+    Construit un contexte court à partir de la synthèse extractive existante.
+    On récupère 3–4 segments "- ..." pour alimenter le LLM avec très peu de texte.
+    """
+    extract = synthesis_mode.extractive_summary(article_id, full_text)
 
-TÂCHE : produire un résumé fidèle et utile, sans inventer.
-RÈGLES :
-- Ne cite QUE ce qui est présent dans le texte.
-- Pas d’ajout d’information extérieure.
-- 4 puces maximum, 1 ligne par puce, 60 mots maximum au total.
-- Style neutre, factuel.
-- Si le texte est très court, reformule simplement l’idée centrale en 2 à 4 puces.
+    lines: List[str] = []
+    for line in extract.splitlines():
+        line = line.strip()
+        if line.startswith("- "):
+            seg = line[2:].strip()
+            if seg:
+                lines.append(seg)
 
-ARTICLE {article_id} (texte officiel) :
-{article_text}
-"""
+    lines = lines[:4]  # limite dure
+
+    if not lines:
+        # fallback ultra sûr
+        return qa_mode.truncate_text(full_text, 400)
+
+    return "\n".join(f"- {l}" for l in lines)
+
+
+def _summary_ai(article_id: str) -> Dict[str, Any]:
+    article_id = normalize_article_id(article_id)
+    text = load_article_text(article_id)
+
+    if not text:
+        return {
+            "mode": "SUMMARY_AI",
+            "answer": f"Article {article_id} introuvable.",
+            "articles": [],
+        }
+
+    # Contexte réduit (extraits) pour accélérer
+    context = _build_summary_context_from_extractive(article_id, text)
+
+    # Prompt strict FR + puces (défini dans qa.py)
+    prompt = qa_mode.build_summary_prompt(article_id, context)
+
+    # Paramètres Groq (via env vars)
+    cfg = qa_mode.QAConfig(
+        qa_top_k_final=1,
+        qa_doc_max_chars=600,
+        qa_max_tokens=groq_max_tokens_for("summary"),
+        qa_temperature=float(os.environ.get("GROQ_TEMPERATURE", "0.1")),
+    )
+
+    ans = qa_mode.llm_generate_qa(prompt, cfg=cfg).strip()
+
+    return {
+        "mode": "SUMMARY_AI",
+        "answer": f"{SUMMARY_WARNING}\n\n{ans}",
+        "articles": [article_id],
+    }
 
 
 # ====================
@@ -113,10 +144,11 @@ def load_article_text(article_id: str) -> str | None:
 
 
 # ====================
-# QA
+# QA (Groq-only pour la génération)
 # ====================
 
 def _qa_answer(question: str) -> Dict[str, Any]:
+    # Retrieval vectoriel (FAISS)
     vs = get_vectorstore()
     docs = vs.similarity_search(question, k=max(1, QA_TOP_K_FINAL))
 
@@ -137,11 +169,12 @@ def _qa_answer(question: str) -> Dict[str, Any]:
     cfg = qa_mode.QAConfig(
         qa_top_k_final=QA_TOP_K_FINAL,
         qa_doc_max_chars=QA_DOC_MAX_CHARS,
-        qa_max_tokens=QA_MAX_TOKENS,
-        qa_temperature=QA_TEMPERATURE,
+        qa_max_tokens=groq_max_tokens_for("qa"),
+        qa_temperature=float(os.environ.get("GROQ_TEMPERATURE", "0.1")),
     )
 
-    ans = qa_mode.llm_generate_qa(get_llm(), prompt, cfg=cfg).strip()
+    ans = qa_mode.llm_generate_qa(prompt, cfg=cfg).strip()
+
     return {
         "mode": "QA",
         "answer": f"{QA_WARNING}\n\n{ans}",
@@ -150,42 +183,24 @@ def _qa_answer(question: str) -> Dict[str, Any]:
 
 
 # ====================
-# SUMMARY_AI
-# ====================
-
-def _summary_ai(article_id: str) -> Dict[str, Any]:
-    article_id = normalize_article_id(article_id)
-    text = load_article_text(article_id)
-
-    if not text:
-        return {
-            "mode": "SUMMARY_AI",
-            "answer": f"Article {article_id} introuvable.",
-            "articles": [],
-        }
-
-    short_text = qa_mode.truncate_text(text, SUMMARY_DOC_MAX_CHARS)
-    prompt = build_summary_prompt(article_id, short_text)
-
-    # On réutilise le moteur LLM existant sans toucher à qa.py
-    cfg = qa_mode.QAConfig(
-        qa_top_k_final=1,  # non utilisé ici mais requis par la dataclass
-        qa_doc_max_chars=SUMMARY_DOC_MAX_CHARS,
-        qa_max_tokens=SUMMARY_MAX_TOKENS,
-        qa_temperature=SUMMARY_TEMPERATURE,
-    )
-
-    ans = qa_mode.llm_generate_qa(get_llm(), prompt, cfg=cfg).strip()
-    return {
-        "mode": "SUMMARY_AI",
-        "answer": f"{SUMMARY_WARNING}\n\n{ans}",
-        "articles": [article_id],
-    }
-
-
-# ====================
 # ROUTEUR
 # ====================
+
+def _looks_like_question(q: str) -> bool:
+    """
+    Détecte une intention de question, même si la requête est courte.
+    C'est crucial pour éviter que des questions tombent dans LIST par défaut.
+    """
+    ql = (q or "").strip().lower()
+    if "?" in ql:
+        return True
+    starters = (
+        "que ", "qu'", "quoi", "comment", "pourquoi", "quand", "où",
+        "est-ce", "peux", "peut", "dois", "doit", "faut", "faudrait",
+        "quelle", "quelles", "quel", "quels",
+    )
+    return ql.startswith(starters)
+
 
 def answer_query(q: str) -> Dict[str, Any]:
     q = (q or "").strip()
@@ -194,7 +209,7 @@ def answer_query(q: str) -> Dict[str, Any]:
 
     article_id = extract_article_id(q)
 
-    # FULLTEXT
+    # 1) FULLTEXT
     if article_id and is_fulltext_request(q):
         article_id = normalize_article_id(article_id)
         text = load_article_text(article_id)
@@ -204,22 +219,11 @@ def answer_query(q: str) -> Dict[str, Any]:
             "articles": [article_id],
         }
 
-    # SUMMARY_AI (doit passer AVANT les fallbacks LIST)
+    # 2) SUMMARY_AI (Résumé IA)
     if article_id and is_summary_request(q):
         return _summary_ai(article_id)
 
-    # LIST (LEXICAL-FIRST) — IMPORTANT : ne charge pas FAISS ici
-    if is_list_request(q):
-        return list_mode.list_articles(
-            q,
-            articles=get_all_articles(),
-            vs=None,  # <-- crucial pour HF: pas de chargement FAISS inutile
-            normalize_article_id=normalize_article_id,
-            list_triggers=LIST_TRIGGERS,
-            cfg=list_mode.ListConfig(),
-        )
-
-    # SYNTHESIS
+    # 3) SYNTHESIS (extractif fiable)
     if is_synthesis_request(q):
         if not article_id:
             return {"mode": "SYNTHESIS", "answer": SYNTHESIS_REFUSAL, "articles": []}
@@ -239,16 +243,36 @@ def answer_query(q: str) -> Dict[str, Any]:
             "articles": [article_id],
         }
 
-    # LIST par défaut si requête courte (nominale) — ne charge pas FAISS ici non plus
-    if len(q.split()) <= 5:
+    # 4) LIST explicite
+    if is_list_request(q):
         return list_mode.list_articles(
             q,
             articles=get_all_articles(),
-            vs=None,  # <-- crucial pour HF
+            vs=None,  # important : LIST doit rester léger/explicable
             normalize_article_id=normalize_article_id,
             list_triggers=LIST_TRIGGERS,
             cfg=list_mode.ListConfig(),
         )
 
-    # QA
+    # 5) Routage robuste : si c'est une QUESTION, on force QA
+    if _looks_like_question(q):
+        return _qa_answer(q)
+
+    # 6) Si un article est mentionné et que ce n'est pas un mode dédié,
+    # on privilégie QA (cas : "Que dit l'article D521-5" sans forcément de "?")
+    if article_id:
+        return _qa_answer(q)
+
+    # 7) LIST par défaut si requête courte (mots-clés)
+    if len(q.split()) <= 5:
+        return list_mode.list_articles(
+            q,
+            articles=get_all_articles(),
+            vs=None,
+            normalize_article_id=normalize_article_id,
+            list_triggers=LIST_TRIGGERS,
+            cfg=list_mode.ListConfig(),
+        )
+
+    # 8) QA par défaut
     return _qa_answer(q)

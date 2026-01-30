@@ -2,37 +2,34 @@
 # -*- coding: utf-8 -*-
 
 """
-qa.py — Mode QA (interprétatif, LLM CPU, plus lent)
+qa.py — QA + SUMMARY via Groq uniquement (pas de LLM local)
 
-Objectif :
-- Construire un prompt QA rapide et "prudent"
-- Fournir un wrapper d'appel LLM (llama_cpp.Llama) instancié ailleurs
-- Fournir une utilitaire de tronquage de contexte
-- (ajout) Construire un prompt de Résumé IA (SUMMARY_AI), pour réutiliser le même moteur LLM
+- Pas de fallback llama.cpp (trop lent).
+- Si GROQ_API_KEY n'est pas défini, on lève une erreur explicite.
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import List
+from typing import List, Dict
+
+from src.resources import generate_chat, is_groq_enabled
 
 
 # ==================== CONFIG ====================
 
 @dataclass(frozen=True)
 class QAConfig:
-    # QA
     qa_top_k_final: int = int(os.environ.get("QA_TOP_K_FINAL", "2"))
     qa_doc_max_chars: int = int(os.environ.get("QA_DOC_MAX_CHARS", "700"))
-    qa_max_tokens: int = int(os.environ.get("QA_MAX_TOKENS", "160"))
-    qa_temperature: float = float(os.environ.get("QA_TEMPERATURE", "0.2"))
+    qa_max_tokens: int = int(os.environ.get("QA_MAX_TOKENS", "220"))
+    qa_temperature: float = float(os.environ.get("QA_TEMPERATURE", "0.1"))
 
 
 # ==================== TEXT UTILS ====================
 
 def truncate_text(s: str, n: int) -> str:
-    """Tronque une chaîne à n caractères, avec un marqueur explicite."""
     if not s:
         return ""
     s = s.strip()
@@ -42,20 +39,15 @@ def truncate_text(s: str, n: int) -> str:
 # ==================== PROMPTS ====================
 
 def build_qa_prompt_fast(question: str, context: str, sources: List[str]) -> str:
-    """
-    Prompt QA court :
-    - s'appuie sur le contexte fourni
-    - refuse clairement si l'info n'est pas présente
-    - impose une réponse brève
-    """
-    src = ", ".join(sources) if sources else "Aucune"
-    return f"""Tu es un assistant qui aide à comprendre le Code de l'éducation (France).
+    src = ", ".join(sources) if sources else "N/A"
+    return f"""Tu es un assistant juridique francophone. Tu aides à comprendre le Code de l'éducation (France).
 
-CONTRAINTE :
-- Appuie-toi STRICTEMENT sur le CONTEXTE fourni.
-- Si l'information n'est pas dans le contexte, dis-le clairement (sans inventer).
-- Réponse courte, pratique, 6 à 10 phrases max.
-- Ne cite pas de sources externes, uniquement les articles fournis.
+RÈGLES STRICTES :
+- Réponds uniquement en français.
+- Appuie-toi en priorité sur le CONTEXTE fourni.
+- Si l'information n'est pas dans le contexte, dis-le explicitement.
+- Réponse courte et pratique (6 à 10 phrases maximum).
+- Ne cite pas de sources externes (sites, lois non fournies, jurisprudence, etc.).
 
 QUESTION :
 {question}
@@ -63,49 +55,48 @@ QUESTION :
 CONTEXTE :
 {context}
 
-Indique à la fin exactement : "Sources (articles) : {src}"
+Termine par une ligne :
+Sources (articles) : {src}
 """
 
 
 def build_summary_prompt(article_id: str, article_text: str) -> str:
-    """
-    Prompt Résumé IA (SUMMARY_AI).
-    - Résumé reformulé (contrairement à SYNTHESIS qui est extractif)
-    - Zéro invention : si ce n'est pas dans le texte, ne pas l'ajouter
-    - Format en puces, concis
-    """
-    return f"""Tu aides un professionnel à lire rapidement un article du Code de l'éducation (France).
+    return f"""Tu es un assistant juridique francophone.
 
-TÂCHE : produire un résumé fidèle et utile de l'article, sans inventer.
+LANGUE : réponds uniquement en français.
 
-RÈGLES :
-- Ne mentionne QUE des informations présentes dans le texte.
-- Pas d'ajout d'information extérieure.
-- 4 à 8 puces maximum.
-- Style neutre, factuel.
-- Si le texte est très court, reformule simplement l'idée centrale en 2 à 4 puces.
-- N'ajoute pas de conclusion, pas de conseils, pas d'interprétation.
+TÂCHE : résumer fidèlement un article du Code de l'éducation à partir du texte fourni.
 
-ARTICLE {article_id} (texte officiel) :
+RÈGLES STRICTES :
+- N'invente rien. Si une information n'est pas dans le texte, ne l'ajoute pas.
+- 4 puces maximum.
+- 1 seule phrase courte par puce.
+- Ne pas numéroter. Ne pas écrire "Puce 1", "Puce 2".
+- Commence chaque ligne par "- ".
+- 60 mots maximum au total.
+
+ARTICLE {article_id} (texte / extraits fournis) :
 {article_text}
 """
 
 
-# ==================== LLM CALL ====================
+# ==================== GENERATION (GROQ ONLY) ====================
 
-def llm_generate_qa(llm, prompt: str, cfg: QAConfig | None = None) -> str:
+def llm_generate_qa(prompt: str, cfg: QAConfig | None = None) -> str:
     """
-    llm: instance llama_cpp.Llama créée ailleurs (ex: dans resources.py ou rag_core.py)
+    Génération via Groq uniquement.
+    """
+    if not is_groq_enabled():
+        raise RuntimeError(
+            "Groq n'est pas configuré : variable GROQ_API_KEY manquante. "
+            "Ajoute GROQ_API_KEY (et optionnellement GROQ_MODEL) dans l'environnement."
+        )
 
-    Remarque :
-    - On utilise create_chat_completion pour les modèles instruct/chat.
-    - Les paramètres doivent rester bas (température faible) pour limiter les dérives.
-    """
     cfg = cfg or QAConfig()
+    messages: List[Dict[str, str]] = [{"role": "user", "content": prompt}]
 
-    out = llm.create_chat_completion(
-        messages=[{"role": "user", "content": prompt}],
-        temperature=cfg.qa_temperature,
+    return generate_chat(
+        messages,
         max_tokens=cfg.qa_max_tokens,
+        temperature=cfg.qa_temperature,
     )
-    return out["choices"][0]["message"]["content"].strip()

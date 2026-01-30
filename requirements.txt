@@ -1,13 +1,12 @@
 gradio==4.44.1
+huggingface_hub
+
 faiss-cpu>=1.9.0.post1
 sentence-transformers==3.0.1
-llama-cpp-python==0.3.7
+
 langchain-community
 langchain-huggingface
-huggingface_hub
-torch
-tf-keras
 
-
+groq
 
 
