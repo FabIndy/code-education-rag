@@ -1,3 +1,16 @@
+---
+title: Code Éducation RAG
+emoji: 📘
+colorFrom: blue
+colorTo: green
+sdk: gradio
+sdk_version: "4.44.1"
+python_version: "3.11"
+app_file: app.py
+pinned: false
+---
+
+
 # Code Éducation RAG
 **Assistant juridique RAG pour le Code de l’éducation français**
 
@@ -8,6 +21,7 @@
 ### 1. Présentation générale
 
 **Code Éducation RAG** est une application de **Retrieval‑Augmented Generation (RAG)** dédiée au **Code de l’éducation français**.
+Application Hugging Face : https://huggingface.co/spaces/FabIndy/code-education-rag
 
 Objectif principal :  
 **faire gagner du temps aux chefs d’établissement et personnels de direction**, en leur permettant de :
@@ -120,6 +134,7 @@ GROQ_TEMPERATURE=0.1
 ### 1. Overview
 
 **Code Éducation RAG** is a **Retrieval‑Augmented Generation (RAG)** system dedicated to the **French Education Code**.
+Hugging Face : https://huggingface.co/spaces/FabIndy/code-education-rag
 
 It enables:
 - fast article retrieval,
