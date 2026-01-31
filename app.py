@@ -225,12 +225,6 @@ with gr.Blocks(title="Code de l’éducation — Assistant (Groq)", css=CSS, the
             s_btn.click(fn=tab_synthese, inputs=s_inp, outputs=s_out)
             ai_btn.click(fn=tab_summary_ai, inputs=s_inp, outputs=s_out)
 
-            gr.Markdown(
-                "<div class='small-note'>"
-                "Extraits officiels : copies du texte (sans reformulation). "
-                "Résumé IA : reformulation (peut contenir des erreurs)."
-                "</div>"
-            )
 
         with gr.Tab("Question (IA)"):
             qa_inp = gr.Textbox(label="Question", placeholder="Ex : Qui décide des dates de vacances scolaires ?")

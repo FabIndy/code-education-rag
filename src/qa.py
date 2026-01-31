@@ -71,13 +71,16 @@ RÈGLES STRICTES :
 - N'invente rien. Si une information n'est pas dans le texte, ne l'ajoute pas.
 - 4 puces maximum.
 - 1 seule phrase courte par puce.
+- Chaque puce ≤ 12 mots.
 - Ne pas numéroter. Ne pas écrire "Puce 1", "Puce 2".
 - Commence chaque ligne par "- ".
-- 60 mots maximum au total.
+- 45 mots maximum au total.
+- Ne rien écrire en dehors des puces.
 
 ARTICLE {article_id} (texte / extraits fournis) :
 {article_text}
 """
+
 
 
 # ==================== GENERATION (GROQ ONLY) ====================
